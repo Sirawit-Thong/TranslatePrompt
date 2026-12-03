@@ -1,8 +1,14 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
-  buildPrompt,
+  FREE_MODELS,
+  GeminiError,
+  translatePrompt,
+  type GeminiModel,
+} from "@/lib/gemini";
+import {
+  buildFallbackPrompt,
   EXAMPLE_INPUT,
   LANGUAGE_REQUIREMENTS,
   type PromptMode,
@@ -34,6 +40,9 @@ const MODES: {
   },
 ];
 
+const KEY_STORAGE = "translate-prompt:gemini-key";
+const MODEL_STORAGE = "translate-prompt:gemini-model";
+
 async function copyToClipboard(text: string) {
   try {
     await navigator.clipboard.writeText(text);
@@ -51,16 +60,7 @@ async function copyToClipboard(text: string) {
 
 function SparklesIcon({ className = "" }: { className?: string }) {
   return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
       <path d="M19 16l.7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7L19 16z" />
       <path d="M5 3l.5 1.4L7 5l-1.5.5L5 7l-.5-1.5L3 5l1.5-.6L5 3z" />
@@ -68,18 +68,28 @@ function SparklesIcon({ className = "" }: { className?: string }) {
   );
 }
 
+function KeyIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="15" r="4" />
+      <path d="M10.8 12.2L21 2m-4 4l3 3m-6 0l3 3" />
+    </svg>
+  );
+}
+
+function EyeIcon({ className = "", off = false }: { className?: string; off?: boolean }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+      {off && <path d="M3 3l18 18" />}
+    </svg>
+  );
+}
+
 function CopyIcon({ className = "" }: { className?: string }) {
   return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
     </svg>
@@ -88,16 +98,7 @@ function CopyIcon({ className = "" }: { className?: string }) {
 
 function CheckIcon({ className = "" }: { className?: string }) {
   return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M20 6L9 17l-5-5" />
     </svg>
   );
@@ -105,17 +106,26 @@ function CheckIcon({ className = "" }: { className?: string }) {
 
 function ArrowIcon({ className = "" }: { className?: string }) {
   return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M7 17L17 7M8 7h9v9" />
+    </svg>
+  );
+}
+
+function SpinnerIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity=".25" strokeWidth="3" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function AlertIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v5m0 3h.01" />
     </svg>
   );
 }
@@ -143,16 +153,76 @@ function Section({
 }
 
 export default function Home() {
+  const [apiKey, setApiKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [model, setModel] = useState<GeminiModel>(FREE_MODELS[0].id);
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<PromptMode>("detailed");
   const [output, setOutput] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const handleGenerate = () => {
-    const value = input.trim();
-    if (!value) return;
-    setOutput(buildPrompt(value, mode));
+  useEffect(() => {
+    const savedKey = window.localStorage.getItem(KEY_STORAGE);
+    const savedModel = window.localStorage.getItem(MODEL_STORAGE);
+    if (savedKey) setApiKey(savedKey);
+    if (savedModel && FREE_MODELS.some((item) => item.id === savedModel)) {
+      setModel(savedModel as GeminiModel);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (apiKey) window.localStorage.setItem(KEY_STORAGE, apiKey);
+    else window.localStorage.removeItem(KEY_STORAGE);
+  }, [apiKey]);
+
+  useEffect(() => {
+    window.localStorage.setItem(MODEL_STORAGE, model);
+  }, [model]);
+
+  const handleGenerate = async () => {
+    setError("");
     setCopied(false);
+    const value = input.trim();
+    if (!value) {
+      setError("กรุณาพิมพ์คำสั่งที่ต้องการก่อน");
+      return;
+    }
+    if (!apiKey.trim()) {
+      setError("กรุณากรอก Gemini API key ก่อน ไม่เช่นนั้นให้ใช้ปุ่มสร้างคำสั่งสำหรับ ChatGPT แทน");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const result = await translatePrompt({
+        apiKey,
+        input: value,
+        mode,
+        model,
+      });
+      setOutput(result);
+    } catch (caught) {
+      setError(
+        caught instanceof GeminiError || caught instanceof Error
+          ? caught.message
+          : "เกิดข้อผิดพลาดที่ไม่คาดคิด กรุณาลองใหม่",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFallback = () => {
+    setError("");
+    setCopied(false);
+    const value = input.trim();
+    if (!value) {
+      setError("กรุณาพิมพ์คำสั่งที่ต้องการก่อน");
+      return;
+    }
+    setOutput(buildFallbackPrompt(value, mode));
   };
 
   const handleCopy = async () => {
@@ -160,10 +230,6 @@ export default function Home() {
     await copyToClipboard(output);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleRulesCopy = async () => {
-    await copyToClipboard(LANGUAGE_REQUIREMENTS);
   };
 
   return (
@@ -179,8 +245,8 @@ export default function Home() {
               <span className="grid h-11 w-11 place-items-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/25">
                 <SparklesIcon className="h-6 w-6" />
               </span>
-              <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-semibold tracking-wide text-indigo-200">
-                Prototype
+              <span className="rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-xs font-semibold tracking-wide text-emerald-300">
+                Gemini · ฟรี
               </span>
             </div>
             <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
@@ -190,23 +256,75 @@ export default function Home() {
               </span>
             </h1>
             <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-slate-400">
-              เปลี่ยนคำสั่งธรรมดาให้เป็น AI Prompt ภาษาอังกฤษระดับมืออาชีพ
-              พร้อมกำหนดให้ AI ตอบกลับเป็นภาษาไทยเสมอ
+              พิมพ์คำสั่งภาษาไทยหรือภาษาใดก็ได้ แล้วแปลเป็น AI Prompt ภาษาอังกฤษระดับมืออาชีพ
+              ที่กำหนดให้ AI ตอบกลับเป็นภาษาไทยเสมอ — แค่กรอก Gemini API key ของคุณ
             </p>
           </div>
           <a
-            href="https://chatgpt.com/"
+            href="https://aistudio.google.com/app/apikey"
             target="_blank"
             rel="noopener noreferrer"
             className="group inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-indigo-400/40 hover:bg-indigo-500/10 hover:text-white"
           >
-            เปิด ChatGPT
+            รับ API key ฟรี
             <ArrowIcon className="h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
           </a>
         </header>
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
           <div className="space-y-6">
+            <section className="rounded-3xl border border-indigo-400/20 bg-gradient-to-br from-indigo-500/10 to-violet-500/5 p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-7">
+              <div className="mb-5 flex items-center gap-3">
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-indigo-500/20 text-indigo-300 ring-1 ring-inset ring-indigo-400/30">
+                  <KeyIcon className="h-4 w-4" />
+                </span>
+                <h2 className="text-base font-semibold text-white">
+                  Gemini API Key
+                </h2>
+                <span className="ml-auto rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  เก็บในเบราว์เซอร์นี้เท่านั้น
+                </span>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_220px]">
+                <div className="relative">
+                  <input
+                    type={showKey ? "text" : "password"}
+                    value={apiKey}
+                    onChange={(event) => setApiKey(event.target.value)}
+                    placeholder="AIza..."
+                    aria-label="Gemini API key"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="w-full rounded-2xl border border-white/10 bg-slate-950/60 py-3.5 pl-4 pr-12 font-mono text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-500/20"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((value) => !value)}
+                    aria-label={showKey ? "ซ่อน key" : "แสดง key"}
+                    className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-xl text-slate-500 transition hover:bg-white/5 hover:text-slate-200"
+                  >
+                    <EyeIcon className="h-4 w-4" off={showKey} />
+                  </button>
+                </div>
+                <select
+                  value={model}
+                  onChange={(event) => setModel(event.target.value as GeminiModel)}
+                  aria-label="โมเดล Gemini"
+                  className="w-full rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3.5 text-sm text-slate-200 outline-none transition focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-500/20"
+                >
+                  {FREE_MODELS.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                ฟรี tier จาก Google AI Studio · key ถูกส่งจากเบราว์เซอร์ไป Google โดยตรง ไม่ผ่านเซิร์ฟเวอร์ของแอป
+              </p>
+            </section>
+
             <Section number={1} title="พิมพ์คำสั่งที่ต้องการ">
               <textarea
                 value={input}
@@ -247,24 +365,14 @@ export default function Home() {
                       }`}
                     >
                       <div className="mb-2 flex items-center justify-between gap-2">
-                        <span
-                          className={`text-sm font-bold ${active ? "text-white" : "text-slate-200"}`}
-                        >
+                        <span className={`text-sm font-bold ${active ? "text-white" : "text-slate-200"}`}>
                           {item.title}
                         </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            active
-                              ? "bg-indigo-400/20 text-indigo-200"
-                              : "bg-white/5 text-slate-500"
-                          }`}
-                        >
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${active ? "bg-indigo-400/20 text-indigo-200" : "bg-white/5 text-slate-500"}`}>
                           {item.badge}
                         </span>
                       </div>
-                      <p className="text-xs leading-relaxed text-slate-400">
-                        {item.description}
-                      </p>
+                      <p className="text-xs leading-relaxed text-slate-400">{item.description}</p>
                     </button>
                   );
                 })}
@@ -273,34 +381,52 @@ export default function Home() {
               <button
                 type="button"
                 onClick={handleGenerate}
-                disabled={!input.trim()}
-                className="mt-5 w-full rounded-2xl bg-gradient-to-r from-indigo-500 to-violet-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-900/40 transition hover:from-indigo-400 hover:to-violet-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+                disabled={loading}
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 to-violet-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-900/40 transition hover:from-indigo-400 hover:to-violet-500 disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none"
               >
-                Generate AI Prompt
+                {loading ? (
+                  <>
+                    <SpinnerIcon className="h-4 w-4 animate-spin" />
+                    กำลังแปลด้วย Gemini...
+                  </>
+                ) : (
+                  "แปลเป็น AI Prompt ภาษาอังกฤษ"
+                )}
               </button>
-              <p className="mt-3 text-center text-xs text-slate-500">
-                จะสร้างคำสั่งสำหรับ ChatGPT ไม่ได้เรียกใช้ API จากภายนอก
-              </p>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleFallback}
+                  disabled={loading}
+                  className="text-xs font-medium text-indigo-300 transition hover:text-indigo-200 disabled:opacity-50"
+                >
+                  ไม่มี key? สร้างคำสั่งให้ ChatGPT แทน
+                </button>
+                <span className="text-[11px] text-slate-600">{model}</span>
+              </div>
+
+              {error && (
+                <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-xs leading-relaxed text-rose-200">
+                  <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
             </Section>
 
             <Section number={3} title="ผลลัพธ์ Prompt ภาษาอังกฤษ">
               {output ? (
                 <div className="animate-fade-up">
-                  <div className="mb-3 flex items-center justify-between gap-3">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-2 text-xs font-medium text-emerald-300">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.5)]" />
-                      พร้อมคัดลอกไปวางใน ChatGPT
+                      พร้อมคัดลอกไปใช้งาน
                     </span>
                     <button
                       type="button"
                       onClick={handleCopy}
                       className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-indigo-400/40 hover:bg-indigo-500/10"
                     >
-                      {copied ? (
-                        <CheckIcon className="h-3.5 w-3.5 text-emerald-400" />
-                      ) : (
-                        <CopyIcon className="h-3.5 w-3.5" />
-                      )}
+                      {copied ? <CheckIcon className="h-3.5 w-3.5 text-emerald-400" /> : <CopyIcon className="h-3.5 w-3.5" />}
                       {copied ? "คัดลอกแล้ว" : "คัดลอก Prompt"}
                     </button>
                   </div>
@@ -313,7 +439,7 @@ export default function Home() {
                   <div>
                     <SparklesIcon className="mx-auto mb-3 h-7 w-7 text-slate-600" />
                     <p className="text-sm leading-relaxed text-slate-500">
-                      ผลลัพธ์จะปรากฏหลังจากกด Generate AI Prompt
+                      ผลลัพธ์จะปรากฏหลังจากกด แปลเป็น AI Prompt ภาษาอังกฤษ
                       โดยระบบจะสร้าง Prompt ภาษาอังกฤษและกำหนดให้ AI ตอบภาษาไทย
                     </p>
                   </div>
@@ -329,15 +455,15 @@ export default function Home() {
                   !
                 </span>
                 <h2 className="text-sm font-semibold text-slate-100">
-                  กฎสำคัญที่ควรฝังในทุก Prompt
+                  กฎสำคัญที่ฝังในทุก Prompt
                 </h2>
               </div>
-              <pre className="overflow-x-auto rounded-2xl border border-white/5 bg-slate-950/70 p-3.5 font-mono text-[11px] leading-relaxed text-slate-400">
+              <pre className="whitespace-pre-wrap break-words rounded-2xl border border-white/5 bg-slate-950/70 p-3.5 font-mono text-[11px] leading-relaxed text-slate-400">
                 {LANGUAGE_REQUIREMENTS}
               </pre>
               <button
                 type="button"
-                onClick={handleRulesCopy}
+                onClick={() => copyToClipboard(LANGUAGE_REQUIREMENTS)}
                 className="mt-3 inline-flex items-center gap-2 text-xs font-medium text-indigo-300 transition hover:text-indigo-200"
               >
                 <CopyIcon className="h-3.5 w-3.5" />
@@ -346,22 +472,18 @@ export default function Home() {
             </div>
 
             <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur sm:p-6">
-              <h2 className="mb-4 text-sm font-semibold text-slate-100">
-                วิธีใช้งาน
-              </h2>
+              <h2 className="mb-4 text-sm font-semibold text-slate-100">วิธีใช้งาน</h2>
               <ol className="space-y-4">
                 {[
-                  "พิมพ์คำสั่งของคุณได้ทุกภาษา (ภาษาไทยก็ได้)",
-                  "เลือก รูปแบบ Prompt ที่ต้องการ แล้วกด Generate",
-                  "คัดลอกผลลัพธ์ไปวางใน ChatGPT — Prompt ภาษาอังกฤษจะปรากฏในข้อความถัดไป",
+                  "รับ API key ฟรีจาก Google AI Studio แล้วกรอกช่องด้านบน",
+                  "พิมพ์คำสั่งได้ทุกภาษา เลือกรูปแบบ Prompt ที่ต้องการ",
+                  "กดแปล แล้วคัดลอก Prompt ภาษาอังกฤษไปใช้งานได้เลย",
                 ].map((text, index) => (
                   <li key={text} className="flex gap-3">
                     <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/5 text-[10px] font-bold text-slate-400">
                       {index + 1}
                     </span>
-                    <p className="text-xs leading-relaxed text-slate-400">
-                      {text}
-                    </p>
+                    <p className="text-xs leading-relaxed text-slate-400">{text}</p>
                   </li>
                 ))}
               </ol>
@@ -370,7 +492,7 @@ export default function Home() {
         </div>
 
         <footer className="mt-12 border-t border-white/5 pt-6 text-center text-xs text-slate-600">
-          ทำงานบนเบราว์เซอร์เท่านั้น · ไม่มีการเชื่อมต่อ AI API ภายนอก
+          API key ของคุณอยู่ในเบราว์เซอร์เท่านั้น · ไม่มีการเก็บ key บนเซิร์ฟเวอร์
         </footer>
       </div>
     </main>

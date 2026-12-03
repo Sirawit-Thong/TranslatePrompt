@@ -1,22 +1,54 @@
 # TranslatePrompt
 
-เครื่องมือ **Translate Prompt to AI Prompt** — เปลี่ยนคำสั่งภาษาไทยหรือภาษาใดก็ได้ให้เป็นคำสั่ง (Prompt) ที่ส่งให้ ChatGPT เพื่อสร้าง Prompt ภาษาอังกฤษระดับมืออาชีพ โดยฝังกฎให้ AI ตอบกลับเป็นภาษาไทยเสมอ
+เว็บแปลคำสั่ง (Prompt) จากภาษาไทยหรือภาษาใดก็ได้ เป็น **AI Prompt ภาษาอังกฤษระดับมืออาชีพ** ที่ฝังกฎให้ AI ตอบกลับเป็นภาษาไทยเสมอ
 
-## หลักการทำงาน
+รันด้วย Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS 4
 
-แอปทำงานฝั่ง Client ล้วน ๆ **ไม่ได้เรียกใช้ AI API จากภายนอก** ของที่สร้างขึ้นคือ "คำสั่งสำหรับ ChatGPT" (meta-prompt) ที่ผู้ใช้คัดลอกไปวางใน ChatGPT แล้ว ChatGPT จะตอบกลับด้วย Prompt ภาษาอังกฤษในข้อความถัดไป
+## วิธีใช้งาน
 
-### คุณสมบัติ
+1. รับ **Gemini API key ฟรี** จาก [Google AI Studio](https://aistudio.google.com/app/apikey)
+2. กรอก key ในหน้าเว็บ (key เก็บใน `localStorage` ของเบราว์เซอร์นี้เท่านั้น)
+3. พิมพ์คำสั่ง เลือกรูปแบบ Prompt แล้วกด **แปลเป็น AI Prompt ภาษาอังกฤษ**
+4. คัดลอกผลลัพธ์ไปใช้งาน
 
-- ช่องพิมพ์คำสั่งได้ทุกภาษา พร้อมตัวอย่างและนับตัวอักษร
-- รูปแบบ Prompt 3 แบบ
-  - **Simple** — กระชับ เข้าใจง่าย
-  - **Detailed** — รายละเอียดครบถ้วน
-  - **Expert** — ระดับผู้เชี่ยวชาญ
-- ปุ่ม Generate AI Prompt และคัดลอกผลลัพธ์
-- กฎภาษา (LANGUAGE REQUIREMENTS) แสดงแยกและฝังไว้ในทุก Prompt ที่สร้าง
+### โมเดลฟรีที่รองรับ
 
-## เริ่มต้นใช้งาน
+| โมเดล | รายละเอียด |
+| --- | --- |
+| `gemini-3.6-flash` | แนะนำ · มี free tier |
+| `gemini-3.1-flash-lite` | เร็ว · มี free tier |
+
+> หมายเหตุ: โมเดลอย่าง `gemini-2.5-flash` ไม่มี free tier อีกต่อไป ระบบจึงใช้โมเดลจากตารางด้านบน
+
+หากไม่มี API key สามารถกด **"สร้างคำสั่งให้ ChatGPT แทน"** เพื่อได้ meta-prompt ไปวางใน ChatGPT แบบไม่ต้องเชื่อม API (ทำงานฝั่งเบราว์เซอร์ล้วน ๆ)
+
+## รูปแบบ Prompt
+
+- **Simple** — กระชับ เข้าใจง่าย
+- **Detailed** — รายละเอียดครบถ้วน
+- **Expert** — ระดับผู้เชี่ยวชาญ (Role/Context, Constraints, Acceptance Criteria ฯลฯ)
+
+ทุก Prompt ที่สร้างจะมีบล็อกนี้กำกับเสมอ:
+
+```
+LANGUAGE REQUIREMENTS:
+
+1. Write and structure the entire prompt in English.
+2. The AI must respond exclusively in Thai.
+3. All explanations, instructions, comments, and documentation
+   must be in Thai.
+4. Technical terms, programming syntax, API names, and code
+   identifiers may remain in English when necessary.
+5. Never respond in English unless explicitly requested by the user.
+```
+
+## ความปลอดภัยของ key
+
+- เรียก `generativelanguage.googleapis.com` **จากเบราว์เซอร์โดยตรง** ด้วย header `x-goog-api-key`
+- key ไม่ถูกส่งผ่านเซิร์ฟเวอร์ของแอป และไม่ถูก commit ลง repository
+- key ถูกเก็บเฉพาะใน `localStorage` ของเบราว์เซอร์ที่กรอก (ล้างได้จาก DevTools)
+
+## เริ่มต้นใช้งานสำหรับนักพัฒนา
 
 ```bash
 npm install
@@ -25,11 +57,11 @@ npm run dev
 
 เปิด [http://localhost:3000](http://localhost:3000)
 
-## คำสั่งอื่น ๆ
+คำสั่งอื่น:
 
 ```bash
-npm run build      # สร้าง production build
-npm run start      # รัน production server
+npm run build      # production build
+npm run start      # production server
 npm run typecheck  # ตรวจ TypeScript
 ```
 
@@ -40,10 +72,8 @@ app/
   layout.tsx     # metadata, font, global CSS
   page.tsx       # UI ทั้งหมด (Client Component)
   globals.css    # Tailwind + theme
+  icon.svg
 lib/
-  prompt.ts      # template และกฎภาษาที่ใช้สร้าง Prompt
+  gemini.ts      # เรียก Gemini REST + จัดการ error
+  prompt.ts      # system instruction, กฎภาษา, offline fallback
 ```
-
-## เทคโนโลยี
-
-Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS 4

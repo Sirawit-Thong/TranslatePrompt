@@ -15,7 +15,7 @@ export const EXAMPLE_INPUT =
 
 const STYLE_INSTRUCTIONS: Record<PromptMode, string> = {
   simple: `Keep the final prompt concise and easy to understand (about 80-150 words).
-- Start with one clear task sentence.
+- Start with one clear objective sentence.
 - Add 3 to 5 essential bullet requirements.
 - Add a short "Important Instructions" section with 2 to 3 bullets.`,
 
@@ -29,6 +29,42 @@ const STYLE_INSTRUCTIONS: Record<PromptMode, string> = {
 - Anticipate ambiguity in the request and state sensible assumptions explicitly.
 - Make every requirement specific and testable; aim for a production-oriented prompt.`,
 };
+
+/** System instruction sent to Gemini. Kept entirely in English. */
+export function buildSystemInstruction(mode: PromptMode): string {
+  return `You are an expert prompt engineer and translator.
+
+TASK
+Transform the user's request into one professional AI prompt written entirely in English. The request may be in Thai or any other language — understand the real intent and express it as a precise, high-quality English prompt.
+
+STYLE (${mode.toUpperCase()})
+${STYLE_INSTRUCTIONS[mode]}
+
+OUTPUT RULES
+- Return ONLY the final English prompt as plain text.
+- Do not use markdown code fences, greetings, commentary, or any text that describes what you are doing.
+- Use clear English headings and bullet points appropriate to the chosen STYLE.
+- Do not translate or repeat the user's original text; produce the finished prompt instead.
+
+MANDATORY FINAL SECTION
+End the prompt with the following block reproduced verbatim:
+"""
+${LANGUAGE_REQUIREMENTS}
+"""`;
+}
+
+/** Removes code fences and guarantees the language rules are present. */
+export function cleanGeminiOutput(text: string): string {
+  let cleaned = text.trim();
+  cleaned = cleaned.replace(/^```[a-zA-Z0-9_-]*\s*\n?/, "");
+  cleaned = cleaned.replace(/\n?```\s*$/, "");
+  cleaned = cleaned.trim();
+
+  if (!cleaned.toUpperCase().includes("LANGUAGE REQUIREMENTS")) {
+    cleaned = `${cleaned}\n\n${LANGUAGE_REQUIREMENTS}`;
+  }
+  return cleaned;
+}
 
 const REFERENCE_OUTPUT = `Create a modern and visually appealing e-commerce website.
 
@@ -47,11 +83,10 @@ Important Instructions:
 - Use Thai as the primary response language.`;
 
 /**
- * Builds a ready-to-paste instruction for ChatGPT. The app never calls an AI
- * API: the user copies this text into ChatGPT, which replies with the final
- * English prompt in the next message.
+ * Offline fallback: builds a ready-to-paste instruction for ChatGPT when the
+ * user has no API key. No network request is made.
  */
-export function buildPrompt(input: string, mode: PromptMode): string {
+export function buildFallbackPrompt(input: string, mode: PromptMode): string {
   return `You are an expert prompt engineer.
 
 TASK
