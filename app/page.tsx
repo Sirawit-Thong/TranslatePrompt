@@ -7,6 +7,7 @@ import {
   GeminiError,
   translatePrompt,
   type AvailableModel,
+  type GeminiErrorCode,
   type GeminiModel,
 } from "@/lib/gemini";
 import {
@@ -174,6 +175,7 @@ export default function Home() {
   const [mode, setMode] = useState<PromptMode>("detailed");
   const [output, setOutput] = useState("");
   const [error, setError] = useState("");
+  const [errorCode, setErrorCode] = useState<GeminiErrorCode | undefined>();
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -231,8 +233,9 @@ export default function Home() {
 
   const selectedModel = availableModels.find((item) => item.id === model);
 
-  const handleGenerate = async () => {
+  const runGenerate = async (modelOverride?: string) => {
     setError("");
+    setErrorCode(undefined);
     setCopied(false);
     const value = input.trim();
     if (!value) {
@@ -250,7 +253,7 @@ export default function Home() {
         apiKey,
         input: value,
         mode,
-        model,
+        model: modelOverride ?? model,
       });
       setOutput(result);
     } catch (caught) {
@@ -259,13 +262,27 @@ export default function Home() {
           ? caught.message
           : "เกิดข้อผิดพลาดที่ไม่คาดคิด กรุณาลองใหม่",
       );
+      if (caught instanceof GeminiError) setErrorCode(caught.code);
     } finally {
       setLoading(false);
     }
   };
 
+  const handleGenerate = () => {
+    void runGenerate();
+  };
+
+  const handleTryNextModel = () => {
+    if (availableModels.length < 2) return;
+    const index = availableModels.findIndex((item) => item.id === model);
+    const next = availableModels[(index + 1) % availableModels.length];
+    setModel(next.id);
+    void runGenerate(next.id);
+  };
+
   const handleFallback = () => {
     setError("");
+    setErrorCode(undefined);
     setCopied(false);
     const value = input.trim();
     if (!value) {
@@ -482,9 +499,33 @@ export default function Home() {
               </div>
 
               {error && (
-                <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-xs leading-relaxed text-rose-200">
-                  <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{error}</span>
+                <div role="alert" className="mt-4 rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-xs leading-relaxed text-rose-200">
+                  <div className="flex items-start gap-2.5">
+                    <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{error}</span>
+                  </div>
+                  {(errorCode === "high-demand" || errorCode === "quota") && (
+                    <div className="mt-3 flex flex-wrap gap-2 pl-6">
+                      <button
+                        type="button"
+                        onClick={handleGenerate}
+                        disabled={loading}
+                        className="rounded-lg border border-rose-300/20 bg-rose-400/10 px-3 py-1.5 font-semibold text-rose-100 transition hover:bg-rose-400/20 disabled:opacity-50"
+                      >
+                        ลองใหม่
+                      </button>
+                      {availableModels.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleTryNextModel}
+                          disabled={loading}
+                          className="rounded-lg border border-indigo-300/30 bg-indigo-400/10 px-3 py-1.5 font-semibold text-indigo-100 transition hover:bg-indigo-400/20 disabled:opacity-50"
+                        >
+                          ลองโมเดลอื่น
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </Section>
