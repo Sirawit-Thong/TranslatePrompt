@@ -10,17 +10,31 @@ export type AvailableModel = {
   description: string;
 };
 
-/** Used only when the live model list cannot be loaded. */
+/** โมเดลหลักที่ใช้กับทุกคำสั่ง ตามการตั้งค่าของระบบ */
+export const DEFAULT_MODEL = "gemini-2.5-flash";
+
+/** โมเดลสำรองที่ใช้อัตโนมัติเมื่อโมเดลหลักขัดข้อง */
+export const FALLBACK_MODELS = [
+  "gemini-3.6-flash",
+  "gemini-3.1-flash-lite",
+] as const;
+
+/** รายการสำรองเมื่อโหลดรายการโมเดลจากบัญชีไม่สำเร็จ */
 export const FREE_MODELS: AvailableModel[] = [
   {
-    id: "gemini-3.6-flash",
-    displayName: "Gemini 3.6 Flash",
-    description: "แนะนำ · มี free tier",
+    id: DEFAULT_MODEL,
+    displayName: "Gemini 2.5 Flash",
+    description: "โมเดลหลัก · ปิด thinking เพื่อความเร็ว",
   },
   {
-    id: "gemini-3.1-flash-lite",
+    id: FALLBACK_MODELS[0],
+    displayName: "Gemini 3.6 Flash",
+    description: "สำรองอัตโนมัติ · มี free tier",
+  },
+  {
+    id: FALLBACK_MODELS[1],
     displayName: "Gemini 3.1 Flash-Lite",
-    description: "เร็ว · มี free tier",
+    description: "สำรองอัตโนมัติ · เร็ว",
   },
 ];
 
@@ -31,6 +45,7 @@ export type GeminiErrorCode =
   | "quota"
   | "high-demand"
   | "network"
+  | "abort"
   | "unknown";
 
 export type AvailableModelPayload = {
@@ -68,7 +83,7 @@ function isTextGenerationModel(model: NonNullable<AvailableModelPayload["models"
   return !/image|tts|live|embed|veo|imagen|robotics|aqa/i.test(id);
 }
 
-/** Fetches every text-generation model available to this API key. */
+/** ดึงรายการโมเดลที่บัญชีนี้เรียกใช้ได้จริง */
 export async function fetchAvailableModels(
   apiKey: string,
   signal?: AbortSignal,
@@ -89,8 +104,8 @@ export async function fetchAvailableModels(
         cache: "no-store",
       });
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") throw error;
-      throw new GeminiError("ไม่สามารถโหลดรายการโมเดลจาก Gemini ได้ ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต");
+      if (isAbort(error)) throw new GeminiError("ยกเลิกการโหลดรายการโมเดลแล้ว", undefined, "abort");
+      throw new GeminiError("ไม่สามารถโหลดรายการโมเดลจาก Gemini ได้ ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต", undefined, "network");
     }
 
     if (!response.ok) {
@@ -124,6 +139,8 @@ export async function fetchAvailableModels(
   }
 
   unique.sort((a, b) => {
+    if (a.id === DEFAULT_MODEL) return -1;
+    if (b.id === DEFAULT_MODEL) return 1;
     const aFlash = a.id.includes("flash") ? 0 : 1;
     const bFlash = b.id.includes("flash") ? 0 : 1;
     return aFlash - bFlash || a.displayName.localeCompare(b.displayName);
@@ -156,15 +173,17 @@ function friendlyMessage(
 ): string {
   switch (code) {
     case "invalid-key":
-      return "API key ไม่ถูกต้อง หรือโมเดลนี้ไม่รองรับ ตรวจสอบ key จาก Google AI Studio";
+      return `โมเดล ${model} ไม่พร้อมสำหรับ API key นี้ ตรวจสอบการเข้าถึงใน Google AI Studio`;
     case "permission":
       return "API key นี้ยังไม่มีสิทธิ์เรียกใช้ Gemini API กรุณาเปิดใช้งานใน Google AI Studio";
     case "quota":
-      return `โควต้าของ ${model} เต็มชั่วคราว ระบบลองใหม่แล้วแต่ยังไม่สำเร็จ รอสักครู่หรือเลือกโมเดลอื่น`;
+      return `โควต้าของ ${model} เต็มชั่วคราว ระบบจะลองโมเดลสำรองให้`;
     case "high-demand":
-      return `${model} กำลังมีคนใช้งานจำนวนมาก (high demand) ระบบลองใหม่ให้แล้วแต่ยังไม่สำเร็จ รอสักครู่หรือกด "ลองโมเดลอื่น"`;
+      return `${model} กำลังมีคนใช้งานจำนวนมาก (high demand) ระบบจะลองโมเดลสำรองให้`;
     case "network":
       return "ไม่สามารถเชื่อมต่อ Google Gemini ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่";
+    case "abort":
+      return "ยกเลิกการแปลแล้ว";
     default:
       return detail
         ? `Gemini ตอบกลับด้วยข้อผิดพลาด: ${detail}`
@@ -176,12 +195,9 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Calls Gemini's REST endpoint directly from the browser with the user's own
- * key. Transient "high demand" / quota errors are retried before giving up.
- * The key is never sent to this app's server.
- */
-export async function translatePrompt({
+type Attempt = { ok: true; text: string } | { ok: false; error: GeminiError };
+
+async function tryModel({
   apiKey,
   input,
   mode,
@@ -193,9 +209,17 @@ export async function translatePrompt({
   mode: PromptMode;
   model: GeminiModel;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<Attempt> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const maxAttempts = 3;
+  const generationConfig: Record<string, unknown> = {
+    maxOutputTokens: model === DEFAULT_MODEL ? 4096 : 8192,
+  };
+
+  // 2.5 Flash: ปิด thinking เพื่อลด latency และเพิ่ม throughput
+  if (model === DEFAULT_MODEL) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     let response: Response;
@@ -211,18 +235,23 @@ export async function translatePrompt({
             parts: [{ text: buildSystemInstruction(mode) }],
           },
           contents: [{ role: "user", parts: [{ text: input }] }],
-          generationConfig: { maxOutputTokens: 8192 },
+          generationConfig,
         }),
         signal,
         cache: "no-store",
       });
     } catch (error) {
-      if (isAbort(error)) throw error;
-      throw new GeminiError(
-        "ไม่สามารถเชื่อมต่อ Google Gemini ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่",
-        undefined,
-        "network",
-      );
+      if (isAbort(error)) {
+        return { ok: false, error: new GeminiError("ยกเลิกการแปลแล้ว", undefined, "abort") };
+      }
+      return {
+        ok: false,
+        error: new GeminiError(
+          "ไม่สามารถเชื่อมต่อ Google Gemini ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่",
+          undefined,
+          "network",
+        ),
+      };
     }
 
     const data = (await response.json().catch(() => ({}))) as GeminiPayload;
@@ -232,11 +261,10 @@ export async function translatePrompt({
         ?.map((part) => part.text ?? "")
         .join("")
         .trim();
-
       if (!text) {
-        throw new GeminiError("Gemini ไม่ได้ส่งข้อความกลับมา กรุณาลองใหม่");
+        return { ok: false, error: new GeminiError("Gemini ไม่ได้ส่งข้อความกลับมา กรุณาลองใหม่") };
       }
-      return cleanGeminiOutput(text);
+      return { ok: true, text };
     }
 
     const detail = data.error?.message ?? "";
@@ -248,12 +276,60 @@ export async function translatePrompt({
       continue;
     }
 
-    throw new GeminiError(
-      friendlyMessage(code, response.status, detail, model),
-      response.status,
-      code,
-    );
+    return {
+      ok: false,
+      error: new GeminiError(
+        friendlyMessage(code, response.status, detail, model),
+        response.status,
+        code,
+      ),
+    };
   }
 
-  throw new GeminiError("ไม่สามารถแปลคำสั่งได้ในขณะนี้ กรุณาลองใหม่", undefined, "high-demand");
+  return {
+    ok: false,
+    error: new GeminiError(`ไม่สามารถใช้โมเดล ${model} ได้ในขณะนี้`, undefined, "high-demand"),
+  };
+}
+
+/**
+ * ส่งทุกคำสั่งไปที่ Gemini 2.5 Flash ก่อน แล้วสลับไปโมเดลสำรองอัตโนมัติ
+ * เมื่อติดขัด โดยไม่ต้องให้ผู้ใช้เลือกเอง
+ */
+export async function translatePrompt({
+  apiKey,
+  input,
+  mode,
+  model = DEFAULT_MODEL,
+  fallbackModels = [],
+  signal,
+}: {
+  apiKey: string;
+  input: string;
+  mode: PromptMode;
+  model?: GeminiModel;
+  fallbackModels?: GeminiModel[];
+  signal?: AbortSignal;
+}): Promise<{ text: string; model: string }> {
+  const candidates = [model, ...fallbackModels.filter((item) => item !== model)];
+  let lastError = new GeminiError("ไม่สามารถแปลคำสั่งได้ในขณะนี้ กรุณาลองใหม่");
+
+  for (const candidate of candidates) {
+    const result = await tryModel({ apiKey, input, mode, model: candidate, signal });
+    if (result.ok) {
+      return { text: cleanGeminiOutput(result.text), model: candidate };
+    }
+
+    lastError = result.error;
+    if (
+      result.error.code === "abort" ||
+      result.error.code === "network" ||
+      result.error.code === "invalid-key" ||
+      result.error.code === "permission"
+    ) {
+      break;
+    }
+  }
+
+  throw lastError;
 }

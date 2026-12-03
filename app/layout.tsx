@@ -1,11 +1,30 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
+import { PwaRegister } from "./components/pwa-register";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Translate Prompt to AI Prompt",
   description:
     "เปลี่ยนคำสั่งธรรมดาให้เป็น AI Prompt ภาษาอังกฤษระดับมืออาชีพ ที่กำหนดให้ AI ตอบกลับเป็นภาษาไทยเสมอ",
+  applicationName: "TranslatePrompt",
+  appleWebApp: {
+    capable: true,
+    title: "TranslatePrompt",
+    statusBarStyle: "black-translucent",
+  },
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icons/apple-touch-icon.png",
+  },
+  formatDetection: { telephone: false },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#070b16",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -23,7 +42,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           rel="stylesheet"
         />
       </head>
-      <body className="antialiased">{children}</body>
+      <body className="antialiased">
+        {children}
+        <PwaRegister />
+      </body>
     </html>
   );
 }

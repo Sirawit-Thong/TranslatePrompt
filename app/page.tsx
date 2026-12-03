@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
+  DEFAULT_MODEL,
+  FALLBACK_MODELS,
   fetchAvailableModels,
   FREE_MODELS,
   GeminiError,
@@ -142,6 +144,41 @@ function AlertIcon({ className = "" }: { className?: string }) {
   );
 }
 
+function GuideIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 6h13M8 12h13M8 18h13" />
+      <path d="M3 6h.01M3 12h.01M3 18h.01" />
+    </svg>
+  );
+}
+
+function BottomNav() {
+  const items = [
+    { href: "#generator", label: "สร้าง Prompt", icon: <SparklesIcon className="h-5 w-5" /> },
+    { href: "#rules", label: "กฎภาษา", icon: <AlertIcon className="h-5 w-5" /> },
+    { href: "#howto", label: "วิธีใช้", icon: <GuideIcon className="h-5 w-5" /> },
+  ];
+
+  return (
+    <nav aria-label="นำทางหลัก" className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-white/10 bg-slate-950/90 backdrop-blur lg:hidden">
+      <ul className="mx-auto grid max-w-md grid-cols-3">
+        {items.map((item) => (
+          <li key={item.href}>
+            <a
+              href={item.href}
+              className="flex min-h-16 flex-col items-center justify-center gap-1 text-[11px] font-semibold text-slate-400 transition active:scale-95 active:text-indigo-200"
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
 function Section({
   number,
   title,
@@ -152,7 +189,7 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-7">
+    <section className="scroll-mt-24 rounded-3xl border border-white/10 bg-white/[0.03] p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-7">
       <div className="mb-5 flex items-center gap-3">
         <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-indigo-500/15 text-xs font-bold text-indigo-300 ring-1 ring-inset ring-indigo-400/20">
           {number}
@@ -167,7 +204,9 @@ function Section({
 export default function Home() {
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
-  const [model, setModel] = useState<GeminiModel>(FREE_MODELS[0].id);
+  const [model, setModel] = useState<GeminiModel>(DEFAULT_MODEL);
+  const [usedModel, setUsedModel] = useState<string>(DEFAULT_MODEL);
+  const [modelNotice, setModelNotice] = useState("");
   const [availableModels, setAvailableModels] = useState<AvailableModel[]>(FREE_MODELS);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState("");
@@ -181,11 +220,10 @@ export default function Home() {
 
   useEffect(() => {
     const savedKey = window.localStorage.getItem(KEY_STORAGE);
-    const savedModel = window.localStorage.getItem(MODEL_STORAGE);
     if (savedKey) setApiKey(savedKey);
-    if (savedModel && FREE_MODELS.some((item) => item.id === savedModel)) {
-      setModel(savedModel as GeminiModel);
-    }
+    // โมเดลหลักถูกกำหนดจากระบบเสมอ ไม่อ่านค่าที่ผู้ใช้เลือกไว้ก่อนหน้า
+    setModel(DEFAULT_MODEL);
+    window.localStorage.setItem(MODEL_STORAGE, DEFAULT_MODEL);
   }, []);
 
   useEffect(() => {
@@ -206,12 +244,17 @@ export default function Home() {
         throw new GeminiError("บัญชีนี้ไม่มีโมเดลที่รองรับ generateContent");
       }
       setAvailableModels(list);
-      setModel((current) =>
-        list.some((item) => item.id === current) ? current : list[0].id,
+      const hasDefault = list.some((item) => item.id === DEFAULT_MODEL);
+      setModel(hasDefault ? DEFAULT_MODEL : list[0].id);
+      setModelNotice(
+        hasDefault
+          ? ""
+          : "โมเดลหลัก Gemini 2.5 Flash ไม่พร้อมในบัญชีนี้ ระบบใช้โมเดลสำรองอัตโนมัติ",
       );
     } catch (caught) {
       if (caught instanceof DOMException && caught.name === "AbortError") return;
       setAvailableModels(FREE_MODELS);
+      setModel(DEFAULT_MODEL);
       setModelsError("โหลดรายการโมเดลอัปเดตไม่สำเร็จ กำลังใช้รายการพื้นฐาน");
     } finally {
       if (!signal?.aborted) setModelsLoading(false);
@@ -222,6 +265,8 @@ export default function Home() {
     const key = apiKey.trim();
     if (!key) {
       setAvailableModels(FREE_MODELS);
+      setModel(DEFAULT_MODEL);
+      setModelNotice("");
       setModelsError("");
       setModelsLoading(false);
       return;
@@ -249,13 +294,22 @@ export default function Home() {
 
     setLoading(true);
     try {
+      const requestedModel = modelOverride ?? model;
+      const fallbacks = Array.from(
+        new Set([...FALLBACK_MODELS, ...availableModels.map((item) => item.id)]),
+      ).filter((id) => id !== requestedModel);
       const result = await translatePrompt({
         apiKey,
         input: value,
         mode,
-        model: modelOverride ?? model,
+        model: requestedModel,
+        fallbackModels: fallbacks,
       });
-      setOutput(result);
+      setOutput(result.text);
+      setUsedModel(result.model);
+      if (result.model !== requestedModel) {
+        setModelNotice(`โมเดลหลักติดขัด ใช้ ${result.model} แทนโดยอัตโนมัติ`);
+      }
     } catch (caught) {
       setError(
         caught instanceof GeminiError || caught instanceof Error
@@ -283,6 +337,7 @@ export default function Home() {
   const handleFallback = () => {
     setError("");
     setErrorCode(undefined);
+    setModelNotice("");
     setCopied(false);
     const value = input.trim();
     if (!value) {
@@ -305,7 +360,7 @@ export default function Home() {
       <div className="pointer-events-none absolute -top-48 left-1/2 h-[520px] w-[820px] -translate-x-1/2 rounded-full bg-indigo-600/20 blur-[130px]" />
       <div className="pointer-events-none absolute bottom-0 right-0 h-[380px] w-[380px] rounded-full bg-cyan-500/10 blur-[120px]" />
 
-      <div className="relative mx-auto max-w-6xl px-5 py-12 sm:px-8 sm:py-16">
+      <div className="relative mx-auto max-w-6xl px-4 pb-32 pt-10 sm:px-8 sm:pb-16 sm:pt-16">
         <header className="mb-10 flex flex-wrap items-start justify-between gap-6">
           <div>
             <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -331,7 +386,7 @@ export default function Home() {
             href="https://aistudio.google.com/app/apikey"
             target="_blank"
             rel="noopener noreferrer"
-            className="group inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-indigo-400/40 hover:bg-indigo-500/10 hover:text-white"
+            className="group inline-flex min-h-12 items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-4 text-sm font-semibold text-slate-200 transition hover:border-indigo-400/40 hover:bg-indigo-500/10 hover:text-white active:scale-95"
           >
             รับ API key ฟรี
             <ArrowIcon className="h-4 w-4 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
@@ -339,7 +394,7 @@ export default function Home() {
         </header>
 
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <div className="space-y-6">
+          <div id="generator" className="min-w-0 scroll-mt-24 space-y-6">
             <section className="rounded-3xl border border-indigo-400/20 bg-gradient-to-br from-indigo-500/10 to-violet-500/5 p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-7">
               <div className="mb-5 flex items-center gap-3">
                 <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-indigo-500/20 text-indigo-300 ring-1 ring-inset ring-indigo-400/30">
@@ -348,7 +403,7 @@ export default function Home() {
                 <h2 className="text-base font-semibold text-white">
                   Gemini API Key
                 </h2>
-                <span className="ml-auto rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                <span className="ml-auto hidden rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300 sm:inline-block">
                   เก็บในเบราว์เซอร์นี้เท่านั้น
                 </span>
               </div>
@@ -363,13 +418,13 @@ export default function Home() {
                     aria-label="Gemini API key"
                     autoComplete="off"
                     spellCheck={false}
-                    className="w-full rounded-2xl border border-white/10 bg-slate-950/60 py-3.5 pl-4 pr-12 font-mono text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-500/20"
+                    className="w-full rounded-2xl border border-white/10 bg-slate-950/60 py-3.5 pl-4 pr-14 font-mono text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-500/20"
                   />
                   <button
                     type="button"
                     onClick={() => setShowKey((value) => !value)}
                     aria-label={showKey ? "ซ่อน key" : "แสดง key"}
-                    className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-xl text-slate-500 transition hover:bg-white/5 hover:text-slate-200"
+                    className="absolute right-1 top-1/2 grid h-12 w-12 -translate-y-1/2 place-items-center rounded-xl text-slate-500 transition hover:bg-white/5 hover:text-slate-200 active:scale-95"
                   >
                     <EyeIcon className="h-4 w-4" off={showKey} />
                   </button>
@@ -396,7 +451,7 @@ export default function Home() {
                     disabled={!apiKey.trim() || modelsLoading}
                     aria-label="รีเฟรชรายการโมเดล"
                     title="รีเฟรชรายการโมเดล"
-                    className="grid w-12 shrink-0 place-items-center rounded-2xl border border-white/10 bg-slate-950/60 text-slate-400 transition hover:border-indigo-400/40 hover:text-indigo-200 disabled:opacity-40"
+                    className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl border border-white/10 bg-slate-950/60 text-slate-400 transition hover:border-indigo-400/40 hover:text-indigo-200 active:scale-95 disabled:opacity-40"
                   >
                     <RefreshIcon className={`h-4 w-4 ${modelsLoading ? "animate-spin" : ""}`} />
                   </button>
@@ -410,6 +465,14 @@ export default function Home() {
                     : selectedModel?.description
                       ? `${selectedModel.description} · รายการโมเดลอัปเดตจากบัญชีคุณ`
                       : "รายการโมเดลอัปเดตจากบัญชี Gemini ของคุณ"}
+              </p>
+              {modelNotice && (
+                <p className="mt-2 rounded-lg border border-amber-400/20 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  {modelNotice}
+                </p>
+              )}
+              <p className="mt-2 text-[11px] text-slate-600">
+                โมเดลหลัก: Gemini 2.5 Flash (ปิด thinking เพื่อความเร็ว) · สำรองอัตโนมัติเมื่อติดขัด
               </p>
               <p className="mt-1 text-[11px] text-slate-600">
                 key ถูกส่งจากเบราว์เซอร์ไป Google โดยตรง ไม่ผ่านเซิร์ฟเวอร์ของแอป · ตรวจสอบโควต้า/ค่าใช้จ่ายใน Google AI Studio
@@ -429,7 +492,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => setInput(EXAMPLE_INPUT)}
-                  className="text-xs font-medium text-indigo-300 transition hover:text-indigo-200"
+                  className="inline-flex min-h-12 items-center rounded-lg px-2 text-xs font-medium text-indigo-300 transition hover:text-indigo-200 active:scale-95"
                 >
                   ใช้ตัวอย่าง
                 </button>
@@ -449,7 +512,7 @@ export default function Home() {
                       type="button"
                       onClick={() => setMode(item.id)}
                       aria-pressed={active}
-                      className={`relative rounded-2xl border p-4 text-left transition ${
+                      className={`relative min-h-20 rounded-2xl border p-4 text-left transition active:scale-[0.98] ${
                         active
                           ? "border-indigo-400/60 bg-indigo-500/10 shadow-lg shadow-indigo-950/40"
                           : "border-white/10 bg-white/[0.02] hover:border-white/20 hover:bg-white/[0.05]"
@@ -473,7 +536,7 @@ export default function Home() {
                 type="button"
                 onClick={handleGenerate}
                 disabled={loading}
-                className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 to-violet-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-900/40 transition hover:from-indigo-400 hover:to-violet-500 disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none"
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 to-violet-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-900/40 transition hover:from-indigo-400 hover:to-violet-500 disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none active:scale-[0.99]"
               >
                 {loading ? (
                   <>
@@ -489,7 +552,7 @@ export default function Home() {
                   type="button"
                   onClick={handleFallback}
                   disabled={loading}
-                  className="text-xs font-medium text-indigo-300 transition hover:text-indigo-200 disabled:opacity-50"
+                  className="inline-flex min-h-12 items-center text-xs font-medium text-indigo-300 transition hover:text-indigo-200 active:scale-95 disabled:opacity-50"
                 >
                   ไม่มี key? สร้างคำสั่งให้ ChatGPT แทน
                 </button>
@@ -510,7 +573,7 @@ export default function Home() {
                         type="button"
                         onClick={handleGenerate}
                         disabled={loading}
-                        className="rounded-lg border border-rose-300/20 bg-rose-400/10 px-3 py-1.5 font-semibold text-rose-100 transition hover:bg-rose-400/20 disabled:opacity-50"
+                        className="min-h-12 rounded-lg border border-rose-300/20 bg-rose-400/10 px-4 font-semibold text-rose-100 transition hover:bg-rose-400/20 active:scale-95 disabled:opacity-50"
                       >
                         ลองใหม่
                       </button>
@@ -519,7 +582,7 @@ export default function Home() {
                           type="button"
                           onClick={handleTryNextModel}
                           disabled={loading}
-                          className="rounded-lg border border-indigo-300/30 bg-indigo-400/10 px-3 py-1.5 font-semibold text-indigo-100 transition hover:bg-indigo-400/20 disabled:opacity-50"
+                          className="min-h-12 rounded-lg border border-indigo-300/30 bg-indigo-400/10 px-4 font-semibold text-indigo-100 transition hover:bg-indigo-400/20 active:scale-95 disabled:opacity-50"
                         >
                           ลองโมเดลอื่น
                         </button>
@@ -536,12 +599,12 @@ export default function Home() {
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-2 text-xs font-medium text-emerald-300">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.5)]" />
-                      พร้อมคัดลอกไปใช้งาน
+                      พร้อมคัดลอกไปใช้งาน · {usedModel}
                     </span>
                     <button
                       type="button"
                       onClick={handleCopy}
-                      className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-indigo-400/40 hover:bg-indigo-500/10"
+                      className="inline-flex min-h-12 items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-4 text-xs font-semibold text-slate-200 transition hover:border-indigo-400/40 hover:bg-indigo-500/10 active:scale-95"
                     >
                       {copied ? <CheckIcon className="h-3.5 w-3.5 text-emerald-400" /> : <CopyIcon className="h-3.5 w-3.5" />}
                       {copied ? "คัดลอกแล้ว" : "คัดลอก Prompt"}
@@ -565,8 +628,8 @@ export default function Home() {
             </Section>
           </div>
 
-          <aside className="space-y-6">
-            <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur sm:p-6">
+          <aside className="min-w-0 space-y-6">
+            <div id="rules" className="scroll-mt-24 rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur sm:p-6">
               <div className="mb-4 flex items-center gap-2.5">
                 <span className="grid h-7 w-7 place-items-center rounded-lg bg-rose-500/15 text-sm text-rose-300 ring-1 ring-inset ring-rose-400/20">
                   !
@@ -581,14 +644,14 @@ export default function Home() {
               <button
                 type="button"
                 onClick={() => copyToClipboard(LANGUAGE_REQUIREMENTS)}
-                className="mt-3 inline-flex items-center gap-2 text-xs font-medium text-indigo-300 transition hover:text-indigo-200"
+                className="mt-3 inline-flex min-h-12 items-center gap-2 text-xs font-medium text-indigo-300 transition hover:text-indigo-200 active:scale-95"
               >
                 <CopyIcon className="h-3.5 w-3.5" />
                 คัดลอกกฎภาษา
               </button>
             </div>
 
-            <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur sm:p-6">
+            <div id="howto" className="scroll-mt-24 rounded-3xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur sm:p-6">
               <h2 className="mb-4 text-sm font-semibold text-slate-100">วิธีใช้งาน</h2>
               <ol className="space-y-4">
                 {[
@@ -607,6 +670,8 @@ export default function Home() {
             </div>
           </aside>
         </div>
+
+        <BottomNav />
 
         <footer className="mt-12 border-t border-white/5 pt-6 text-center text-xs text-slate-600">
           API key ของคุณอยู่ในเบราว์เซอร์เท่านั้น · ไม่มีการเก็บ key บนเซิร์ฟเวอร์
