@@ -4,13 +4,37 @@ import {
   type PromptMode,
 } from "./prompt";
 
-/** Free-tier Gemini models usable with a personal Google AI Studio key. */
-export const FREE_MODELS = [
-  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash · แนะนำ" },
-  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite · เร็ว" },
-] as const;
+export type AvailableModel = {
+  id: string;
+  displayName: string;
+  description: string;
+};
 
-export type GeminiModel = (typeof FREE_MODELS)[number]["id"];
+/** Used only when the live model list cannot be loaded. */
+export const FREE_MODELS: AvailableModel[] = [
+  {
+    id: "gemini-3.6-flash",
+    displayName: "Gemini 3.6 Flash",
+    description: "แนะนำ · มี free tier",
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    displayName: "Gemini 3.1 Flash-Lite",
+    description: "เร็ว · มี free tier",
+  },
+];
+
+export type GeminiModel = string;
+
+type ModelsPayload = {
+  models?: Array<{
+    name?: string;
+    displayName?: string;
+    description?: string;
+    supportedGenerationMethods?: string[];
+  }>;
+  nextPageToken?: string;
+};
 
 type GeminiPayload = {
   candidates?: Array<{
@@ -27,6 +51,77 @@ export class GeminiError extends Error {
     super(message);
     this.name = "GeminiError";
   }
+}
+
+function isTextGenerationModel(model: NonNullable<ModelsPayload["models"]>[number]) {
+  const id = model.name?.replace(/^models\//, "") ?? "";
+  if (!id.startsWith("gemini-")) return false;
+  if (!model.supportedGenerationMethods?.includes("generateContent")) return false;
+  return !/image|tts|live|embed|veo|imagen|robotics|aqa/i.test(id);
+}
+
+/** Fetches every text-generation model available to this API key. */
+export async function fetchAvailableModels(
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<AvailableModel[]> {
+  const found: AvailableModel[] = [];
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < 3; page += 1) {
+    const url = new URL("https://generativelanguage.googleapis.com/v1beta/models");
+    url.searchParams.set("pageSize", "100");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+
+    let response: Response;
+    try {
+      response = await fetch(url.toString(), {
+        headers: { "x-goog-api-key": apiKey.trim() },
+        signal,
+        cache: "no-store",
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") throw error;
+      throw new GeminiError("ไม่สามารถโหลดรายการโมเดลจาก Gemini ได้ ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต");
+    }
+
+    if (!response.ok) {
+      throw new GeminiError(
+        `โหลดรายการโมเดลไม่สำเร็จ (status ${response.status})`,
+        response.status,
+      );
+    }
+
+    const data = (await response.json().catch(() => ({}))) as ModelsPayload;
+    for (const model of data.models ?? []) {
+      if (!isTextGenerationModel(model)) continue;
+      const id = model.name!.replace(/^models\//, "");
+      found.push({
+        id,
+        displayName: model.displayName || id,
+        description: (model.description ?? "").replace(/\s+/g, " ").trim(),
+      });
+    }
+
+    pageToken = data.nextPageToken;
+    if (!pageToken) break;
+  }
+
+  const seen = new Set<string>();
+  const unique: AvailableModel[] = [];
+  for (const model of found) {
+    if (seen.has(model.id)) continue;
+    seen.add(model.id);
+    unique.push(model);
+  }
+
+  unique.sort((a, b) => {
+    const aFlash = a.id.includes("flash") ? 0 : 1;
+    const bFlash = b.id.includes("flash") ? 0 : 1;
+    return aFlash - bFlash || a.displayName.localeCompare(b.displayName);
+  });
+
+  return unique;
 }
 
 /**

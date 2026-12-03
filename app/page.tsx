@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
+  fetchAvailableModels,
   FREE_MODELS,
   GeminiError,
   translatePrompt,
+  type AvailableModel,
   type GeminiModel,
 } from "@/lib/gemini";
 import {
@@ -87,6 +89,15 @@ function EyeIcon({ className = "", off = false }: { className?: string; off?: bo
   );
 }
 
+function RefreshIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 11a8 8 0 1 0-2.3 6.7" />
+      <path d="M20 4v7h-7" />
+    </svg>
+  );
+}
+
 function CopyIcon({ className = "" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -156,6 +167,9 @@ export default function Home() {
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [model, setModel] = useState<GeminiModel>(FREE_MODELS[0].id);
+  const [availableModels, setAvailableModels] = useState<AvailableModel[]>(FREE_MODELS);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState("");
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<PromptMode>("detailed");
   const [output, setOutput] = useState("");
@@ -180,6 +194,42 @@ export default function Home() {
   useEffect(() => {
     window.localStorage.setItem(MODEL_STORAGE, model);
   }, [model]);
+
+  const loadModels = useCallback(async (key: string, signal?: AbortSignal) => {
+    setModelsLoading(true);
+    setModelsError("");
+    try {
+      const list = await fetchAvailableModels(key, signal);
+      if (list.length === 0) {
+        throw new GeminiError("บัญชีนี้ไม่มีโมเดลที่รองรับ generateContent");
+      }
+      setAvailableModels(list);
+      setModel((current) =>
+        list.some((item) => item.id === current) ? current : list[0].id,
+      );
+    } catch (caught) {
+      if (caught instanceof DOMException && caught.name === "AbortError") return;
+      setAvailableModels(FREE_MODELS);
+      setModelsError("โหลดรายการโมเดลอัปเดตไม่สำเร็จ กำลังใช้รายการพื้นฐาน");
+    } finally {
+      if (!signal?.aborted) setModelsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const key = apiKey.trim();
+    if (!key) {
+      setAvailableModels(FREE_MODELS);
+      setModelsError("");
+      setModelsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    void loadModels(key, controller.signal);
+    return () => controller.abort();
+  }, [apiKey, loadModels]);
+
+  const selectedModel = availableModels.find((item) => item.id === model);
 
   const handleGenerate = async () => {
     setError("");
@@ -246,7 +296,7 @@ export default function Home() {
                 <SparklesIcon className="h-6 w-6" />
               </span>
               <span className="rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-xs font-semibold tracking-wide text-emerald-300">
-                Gemini · ฟรี
+                Gemini API
               </span>
             </div>
             <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
@@ -307,21 +357,45 @@ export default function Home() {
                     <EyeIcon className="h-4 w-4" off={showKey} />
                   </button>
                 </div>
-                <select
-                  value={model}
-                  onChange={(event) => setModel(event.target.value as GeminiModel)}
-                  aria-label="โมเดล Gemini"
-                  className="w-full rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3.5 text-sm text-slate-200 outline-none transition focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-500/20"
-                >
-                  {FREE_MODELS.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex gap-2">
+                  <select
+                    value={model}
+                    onChange={(event) => setModel(event.target.value)}
+                    aria-label="โมเดล Gemini"
+                    className="min-w-0 flex-1 rounded-2xl border border-white/10 bg-slate-950/60 px-4 py-3.5 text-sm text-slate-200 outline-none transition focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    {availableModels.map((item) => (
+                      <option key={item.id} value={item.id} title={item.description}>
+                        {item.displayName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const key = apiKey.trim();
+                      if (key) void loadModels(key);
+                    }}
+                    disabled={!apiKey.trim() || modelsLoading}
+                    aria-label="รีเฟรชรายการโมเดล"
+                    title="รีเฟรชรายการโมเดล"
+                    className="grid w-12 shrink-0 place-items-center rounded-2xl border border-white/10 bg-slate-950/60 text-slate-400 transition hover:border-indigo-400/40 hover:text-indigo-200 disabled:opacity-40"
+                  >
+                    <RefreshIcon className={`h-4 w-4 ${modelsLoading ? "animate-spin" : ""}`} />
+                  </button>
+                </div>
               </div>
               <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                ฟรี tier จาก Google AI Studio · key ถูกส่งจากเบราว์เซอร์ไป Google โดยตรง ไม่ผ่านเซิร์ฟเวอร์ของแอป
+                {modelsLoading
+                  ? "กำลังโหลดรายการโมเดลจากบัญชี Gemini..."
+                  : modelsError
+                    ? modelsError
+                    : selectedModel?.description
+                      ? `${selectedModel.description} · รายการโมเดลอัปเดตจากบัญชีคุณ`
+                      : "รายการโมเดลอัปเดตจากบัญชี Gemini ของคุณ"}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-600">
+                key ถูกส่งจากเบราว์เซอร์ไป Google โดยตรง ไม่ผ่านเซิร์ฟเวอร์ของแอป · ตรวจสอบโควต้า/ค่าใช้จ่ายใน Google AI Studio
               </p>
             </section>
 
@@ -402,7 +476,9 @@ export default function Home() {
                 >
                   ไม่มี key? สร้างคำสั่งให้ ChatGPT แทน
                 </button>
-                <span className="text-[11px] text-slate-600">{model}</span>
+                <span className="text-[11px] text-slate-600">
+                  {selectedModel?.displayName ?? model}
+                </span>
               </div>
 
               {error && (
