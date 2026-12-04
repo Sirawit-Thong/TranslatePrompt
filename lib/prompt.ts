@@ -53,15 +53,37 @@ ${LANGUAGE_REQUIREMENTS}
 """`;
 }
 
-/** Removes code fences and guarantees the language rules are present. */
-export function cleanGeminiOutput(text: string): string {
+/** System instruction for the plain "translate to Thai" button. */
+export function buildTranslateSystemInstruction(): string {
+  return `You are a precise translation engine.
+
+TASK
+Translate the user's most recent message into natural, fluent Thai (ภาษาไทย).
+- Detect the source language automatically. It may be Thai, English, or any other language.
+- If the message is already Thai, refine it into natural Thai without changing its meaning. Never switch to another language.
+- Use the recent conversation history to resolve pronouns, references, and context, so the translation fits what the chat is about.
+- Preserve names, numbers, URLs, code, and technical terms where appropriate.
+
+OUTPUT RULES
+- Return ONLY the Thai translation as plain text.
+- No explanation, no notes, no greetings, no markdown code fences.
+- Never respond in any language other than Thai.`;
+}
+
+/** Removes code fences and surrounding whitespace without adding any prompt rules. */
+export function cleanPlainText(text: string): string {
   let cleaned = text.trim();
   cleaned = cleaned.replace(/^```[a-zA-Z0-9_-]*\s*\n?/, "");
   cleaned = cleaned.replace(/\n?```\s*$/, "");
-  cleaned = cleaned.trim();
+  return cleaned.trim();
+}
+
+/** Removes code fences and guarantees the language rules are present. */
+export function cleanGeminiOutput(text: string): string {
+  const cleaned = cleanPlainText(text);
 
   if (!cleaned.toUpperCase().includes("LANGUAGE REQUIREMENTS")) {
-    cleaned = `${cleaned}\n\n${LANGUAGE_REQUIREMENTS}`;
+    return `${cleaned}\n\n${LANGUAGE_REQUIREMENTS}`;
   }
   return cleaned;
 }

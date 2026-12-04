@@ -1,8 +1,57 @@
 import {
   buildSystemInstruction,
+  buildTranslateSystemInstruction,
   cleanGeminiOutput,
+  cleanPlainText,
   type PromptMode,
 } from "./prompt";
+
+export type GeminiContent = {
+  role: "user" | "model";
+  parts: Array<{ text: string }>;
+};
+
+/** One previous turn kept in browser storage and replayed to Gemini. */
+export type ChatTurn = {
+  role: "user" | "model";
+  text: string;
+};
+
+/**
+ * Builds the Gemini `contents` array from recent chat history plus the new
+ * user message. Gemini requires alternating roles starting with `user`, so
+ * same-role turns are merged and any leading `model` turns are dropped.
+ */
+export function buildContents(
+  history: ChatTurn[],
+  input: string,
+  limit = 20,
+): GeminiContent[] {
+  const currentTurn: ChatTurn = { role: "user", text: input };
+  const turns: ChatTurn[] = [
+    ...history.filter((item) => item.text.trim()),
+    currentTurn,
+  ].slice(-Math.max(1, limit));
+
+  const merged: ChatTurn[] = [];
+  for (const turn of turns) {
+    const previous = merged[merged.length - 1];
+    if (previous && previous.role === turn.role) {
+      previous.text = `${previous.text.trim()}\n\n${turn.text.trim()}`;
+    } else {
+      merged.push({ role: turn.role, text: turn.text.trim() });
+    }
+  }
+
+  while (merged.length > 0 && merged[0].role !== "user") merged.shift();
+  if (merged.length === 0) {
+    return [{ role: "user", parts: [{ text: input }] }];
+  }
+  return merged.map((turn) => ({
+    role: turn.role,
+    parts: [{ text: turn.text }],
+  }));
+}
 
 export type AvailableModel = {
   id: string;
@@ -199,14 +248,14 @@ type Attempt = { ok: true; text: string } | { ok: false; error: GeminiError };
 
 async function tryModel({
   apiKey,
-  input,
-  mode,
+  systemInstruction,
+  contents,
   model,
   signal,
 }: {
   apiKey: string;
-  input: string;
-  mode: PromptMode;
+  systemInstruction: string;
+  contents: GeminiContent[];
   model: GeminiModel;
   signal?: AbortSignal;
 }): Promise<Attempt> {
@@ -232,9 +281,9 @@ async function tryModel({
         },
         body: JSON.stringify({
           systemInstruction: {
-            parts: [{ text: buildSystemInstruction(mode) }],
+            parts: [{ text: systemInstruction }],
           },
-          contents: [{ role: "user", parts: [{ text: input }] }],
+          contents,
           generationConfig,
         }),
         signal,
@@ -292,32 +341,47 @@ async function tryModel({
   };
 }
 
+type SendChatOptions = {
+  apiKey: string;
+  systemInstruction: string;
+  input: string;
+  history?: ChatTurn[];
+  model?: GeminiModel;
+  fallbackModels?: GeminiModel[];
+  clean: (text: string) => string;
+  signal?: AbortSignal;
+  failureMessage: string;
+};
+
 /**
  * ส่งทุกคำสั่งไปที่ Gemini 2.5 Flash ก่อน แล้วสลับไปโมเดลสำรองอัตโนมัติ
  * เมื่อติดขัด โดยไม่ต้องให้ผู้ใช้เลือกเอง
  */
-export async function translatePrompt({
+async function sendChat({
   apiKey,
+  systemInstruction,
   input,
-  mode,
+  history = [],
   model = DEFAULT_MODEL,
   fallbackModels = [],
+  clean,
   signal,
-}: {
-  apiKey: string;
-  input: string;
-  mode: PromptMode;
-  model?: GeminiModel;
-  fallbackModels?: GeminiModel[];
-  signal?: AbortSignal;
-}): Promise<{ text: string; model: string }> {
+  failureMessage,
+}: SendChatOptions): Promise<{ text: string; model: string }> {
   const candidates = [model, ...fallbackModels.filter((item) => item !== model)];
-  let lastError = new GeminiError("ไม่สามารถแปลคำสั่งได้ในขณะนี้ กรุณาลองใหม่");
+  const contents = buildContents(history, input);
+  let lastError = new GeminiError(failureMessage);
 
   for (const candidate of candidates) {
-    const result = await tryModel({ apiKey, input, mode, model: candidate, signal });
+    const result = await tryModel({
+      apiKey,
+      systemInstruction,
+      contents,
+      model: candidate,
+      signal,
+    });
     if (result.ok) {
-      return { text: cleanGeminiOutput(result.text), model: candidate };
+      return { text: clean(result.text), model: candidate };
     }
 
     lastError = result.error;
@@ -332,4 +396,64 @@ export async function translatePrompt({
   }
 
   throw lastError;
+}
+
+/** แปลข้อความตรงตัวเป็นภาษาไทย พร้อมส่งประวัติห้องแชทเป็นบริบท */
+export async function translateToThai({
+  apiKey,
+  input,
+  history = [],
+  model = DEFAULT_MODEL,
+  fallbackModels = [],
+  signal,
+}: {
+  apiKey: string;
+  input: string;
+  history?: ChatTurn[];
+  model?: GeminiModel;
+  fallbackModels?: GeminiModel[];
+  signal?: AbortSignal;
+}): Promise<{ text: string; model: string }> {
+  return sendChat({
+    apiKey,
+    systemInstruction: buildTranslateSystemInstruction(),
+    input,
+    history,
+    model,
+    fallbackModels,
+    clean: cleanPlainText,
+    signal,
+    failureMessage: "ไม่สามารถแปลข้อความเป็นภาษาไทยได้ในขณะนี้ กรุณาลองใหม่",
+  });
+}
+
+/** สร้าง AI Prompt ภาษาอังกฤษแบบเดิม (รองรับประวัติห้องแชทด้วย) */
+export async function translatePrompt({
+  apiKey,
+  input,
+  mode,
+  history = [],
+  model = DEFAULT_MODEL,
+  fallbackModels = [],
+  signal,
+}: {
+  apiKey: string;
+  input: string;
+  mode: PromptMode;
+  history?: ChatTurn[];
+  model?: GeminiModel;
+  fallbackModels?: GeminiModel[];
+  signal?: AbortSignal;
+}): Promise<{ text: string; model: string }> {
+  return sendChat({
+    apiKey,
+    systemInstruction: buildSystemInstruction(mode),
+    input,
+    history,
+    model,
+    fallbackModels,
+    clean: cleanGeminiOutput,
+    signal,
+    failureMessage: "ไม่สามารถแปลคำสั่งได้ในขณะนี้ กรุณาลองใหม่",
+  });
 }
