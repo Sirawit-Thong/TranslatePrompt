@@ -64,6 +64,8 @@ export const DEFAULT_MODEL = "gemini-2.5-flash";
 
 /** โมเดลสำรองที่ใช้อัตโนมัติเมื่อโมเดลหลักขัดข้อง */
 export const FALLBACK_MODELS = [
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash",
   "gemini-3.6-flash",
   "gemini-3.1-flash-lite",
 ] as const;
@@ -77,11 +79,21 @@ export const FREE_MODELS: AvailableModel[] = [
   },
   {
     id: FALLBACK_MODELS[0],
+    displayName: "Gemini 2.5 Flash-Lite",
+    description: "สำรองอัตโนมัติ · เร็ว",
+  },
+  {
+    id: FALLBACK_MODELS[1],
+    displayName: "Gemini 2.0 Flash",
+    description: "สำรองอัตโนมัติ · free tier ทั่วไป",
+  },
+  {
+    id: FALLBACK_MODELS[2],
     displayName: "Gemini 3.6 Flash",
     description: "สำรองอัตโนมัติ · มี free tier",
   },
   {
-    id: FALLBACK_MODELS[1],
+    id: FALLBACK_MODELS[3],
     displayName: "Gemini 3.1 Flash-Lite",
     description: "สำรองอัตโนมัติ · เร็ว",
   },
@@ -90,6 +102,7 @@ export const FREE_MODELS: AvailableModel[] = [
 export type GeminiModel = string;
 export type GeminiErrorCode =
   | "invalid-key"
+  | "model-unavailable"
   | "permission"
   | "quota"
   | "high-demand"
@@ -204,10 +217,21 @@ function isAbort(error: unknown): boolean {
 
 function classify(status: number, detail: string): GeminiErrorCode {
   const text = detail.toLowerCase();
+  // 400 ของ key ผิดจริง ๆ ต้องหยุดทันที ไม่ควรเสียโควต้าไปกับโมเดลอื่น
+  if (/api[_\s-]?key[_\s-]?(not valid|invalid)|invalid api key|api_key_invalid|key is invalid/.test(text)) {
+    return "invalid-key";
+  }
   if (/high demand|overloaded|temporarily unavailable|try again later|resource exhausted/i.test(text)) {
     return "high-demand";
   }
-  if (status === 400 || status === 404) return "invalid-key";
+  // 404/400 ที่บอกว่าไม่มีโมเดล = key ใช้ได้แต่โมเดลนี้ใช้ไม่ได้ → ต้องลองตัวถัดไป
+  if (
+    status === 404 ||
+    (status === 400 && /not found|not supported|does not exist|unknown model|model/i.test(text))
+  ) {
+    return "model-unavailable";
+  }
+  if (status === 400) return "invalid-key";
   if (status === 403) return "permission";
   if (status === 429) return "quota";
   if (status >= 500) return "high-demand";
@@ -222,7 +246,9 @@ function friendlyMessage(
 ): string {
   switch (code) {
     case "invalid-key":
-      return `โมเดล ${model} ไม่พร้อมสำหรับ API key นี้ ตรวจสอบการเข้าถึงใน Google AI Studio`;
+      return "API key ไม่ถูกต้อง กรุณาตรวจสอบ key ใน Google AI Studio";
+    case "model-unavailable":
+      return `โมเดล ${model} ไม่พร้อมสำหรับ API key นี้ ระบบจะลองโมเดลอื่นให้`;
     case "permission":
       return "API key นี้ยังไม่มีสิทธิ์เรียกใช้ Gemini API กรุณาเปิดใช้งานใน Google AI Studio";
     case "quota":
@@ -385,11 +411,11 @@ async function sendChat({
     }
 
     lastError = result.error;
+    // หยุดเฉพาะ key ผิด/ยกเลิก/เน็ตหลุด — โมเดลที่ใช้ไม่ได้ต้องลองตัวถัดไป
     if (
       result.error.code === "abort" ||
       result.error.code === "network" ||
-      result.error.code === "invalid-key" ||
-      result.error.code === "permission"
+      result.error.code === "invalid-key"
     ) {
       break;
     }

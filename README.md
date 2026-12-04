@@ -41,7 +41,7 @@
 | `thinkingBudget` | `0` — ปิด reasoning เพื่อลด latency และเพิ่ม throughput |
 | `maxOutputTokens` | `4096` สำหรับโมเดลหลัก (โมเดลอื่น `8192`) |
 | Retry ต่อโมเดล | 3 ครั้ง สำหรับ high demand / quota (หน่วง 0.7s → 1.4s) |
-| Fallback อัตโนมัติ | `gemini-3.6-flash` → `gemini-3.1-flash-lite` → โมเดลอื่นที่บัญชีเรียกใช้ได้ |
+| Fallback อัตโนมัติ | `gemini-2.5-flash-lite` → `gemini-2.0-flash` → `gemini-3.6-flash` → `gemini-3.1-flash-lite` → โมเดลอื่นที่บัญชีเรียกใช้ได้ (404/400 ที่แจ้งว่าไม่มีโมเดลจะไม่หยุด แต่ลองตัวถัดไปทันที) |
 | ตรวจสอบความพร้อม | เปรียบเทียบกับรายการจาก `GET /v1beta/models` ตอนกรอก key |
 | บันทึกการใช้งาน | แสดงชื่อโมเดลที่ใช้จริงใต้ผลลัพธ์ พร้อมแจ้งเตือนเมื่อสลับ fallback |
 
